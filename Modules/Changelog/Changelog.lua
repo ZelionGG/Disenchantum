@@ -31,10 +31,14 @@ local function colorBrackets(line, color)
     if type(line) ~= "string" then
         line = tostring(line)
     end
-    local hex = colorHex(color)
+    local hex = colorHex(color or Theme.colors.accent)
     return line:gsub("%[[^%[]+%]", function(token)
         return hex .. token .. "|r"
     end)
+end
+
+local function formatBullet(line)
+    return "•  " .. colorBrackets(line, Theme.colors.accent)
 end
 
 function Changelog.ResolveLocale(map)
@@ -116,13 +120,14 @@ local function layoutBody()
     for index = 1, #(Changelog.bodyLines or {}) do
         local line = Changelog.bodyLines[index]
         if line:IsShown() then
-            line:SetWidth(width)
+            local inset = line.leftInset or 0
+            line:SetWidth(math.max(40, width - inset))
             line:SetJustifyH("LEFT")
             local height = math.max(16, line:GetStringHeight() or 16)
             line:ClearAllPoints()
-            line:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+            line:SetPoint("TOPLEFT", content, "TOPLEFT", inset, -y)
             line:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, -y)
-            y = y + height + 8
+            y = y + height + (line.bottomGap or 8)
             if index == Changelog.headerRuleIndex then
                 y = placeRule(Changelog.headerRule, content, y)
             end
@@ -139,32 +144,46 @@ local function layoutBody()
     end
 end
 
+local TITLE_SIZE_DELTA = 4
+
+local function applyBodyLineFont(line, variant)
+    local baseVariant = (variant == "title") and "heading" or variant
+    local fontObject = "GameFontHighlight"
+    if baseVariant == "heading" then
+        fontObject = "GameFontNormalLarge"
+    elseif baseVariant == "label" then
+        fontObject = "GameFontHighlightSmall"
+    elseif baseVariant == "muted" then
+        fontObject = "GameFontDisable"
+    end
+    line:SetFontObject(fontObject)
+    if variant == "title" then
+        -- SetFontObject does not always clear a previous SetFont height, so
+        -- always rebase title size from GameFontNormalLarge instead of GetFont()+N.
+        local fontPath, fontSize, fontFlags = GameFontNormalLarge:GetFont()
+        if fontPath then
+            line:SetFont(fontPath, (fontSize or 16) + TITLE_SIZE_DELTA, fontFlags)
+        end
+        Theme.SetFontColor(line, Theme.colors.accent)
+    elseif baseVariant == "heading" then
+        Theme.SetFontColor(line, Theme.colors.accent)
+    elseif baseVariant == "label" or baseVariant == "muted" then
+        Theme.SetFontColor(line, Theme.colors.textMuted)
+    else
+        Theme.SetFontColor(line, Theme.colors.text)
+    end
+end
+
 local function acquireBodyLine(index, variant)
     Changelog.bodyLines = Changelog.bodyLines or {}
     local line = Changelog.bodyLines[index]
     if not line then
-        line = Theme.CreateText(Changelog.bodyContent, "", variant)
+        line = Theme.CreateText(Changelog.bodyContent, "", (variant == "title") and "heading" or variant)
         line:SetJustifyV("TOP")
         line:SetWordWrap(true)
         Changelog.bodyLines[index] = line
-    else
-        local fontObject = "GameFontHighlight"
-        if variant == "heading" then
-            fontObject = "GameFontNormalLarge"
-        elseif variant == "label" then
-            fontObject = "GameFontHighlightSmall"
-        elseif variant == "muted" then
-            fontObject = "GameFontDisable"
-        end
-        line:SetFontObject(fontObject)
-        if variant == "heading" then
-            Theme.SetFontColor(line, Theme.colors.accent)
-        elseif variant == "label" or variant == "muted" then
-            Theme.SetFontColor(line, Theme.colors.textMuted)
-        else
-            Theme.SetFontColor(line, Theme.colors.text)
-        end
     end
+    applyBodyLineFont(line, variant)
     return line
 end
 
@@ -241,9 +260,11 @@ local function updateVersionBar(data)
     updateChevrons()
 end
 
-local function addBodyLine(used, text, variant, color)
+local function addBodyLine(used, text, variant, color, leftInset, bottomGap)
     used = used + 1
     local line = acquireBodyLine(used, variant)
+    line.leftInset = leftInset or 0
+    line.bottomGap = bottomGap or 8
     line:SetText(text or "")
     if color then
         Theme.SetFontColor(line, color)
@@ -277,13 +298,22 @@ function Changelog.SelectVersion(versionKey)
         if header and header.title and header.title ~= "" then
             used = addBodyLine(
                 used,
-                colorBrackets(header.title, Theme.colors.accentAlt),
-                "heading",
-                Theme.colors.accentAlt
+                colorBrackets(header.title, Theme.colors.accent),
+                "title",
+                Theme.colors.accent,
+                0,
+                8
             )
         end
         if header and header.text and header.text ~= "" then
-            used = addBodyLine(used, colorBrackets(header.text, Theme.colors.accentAlt), "body")
+            used = addBodyLine(
+                used,
+                colorBrackets(header.text, Theme.colors.accent),
+                "body",
+                Theme.colors.textMuted,
+                0,
+                12
+            )
         end
         Changelog.headerRuleIndex = used
 
@@ -297,15 +327,11 @@ function Changelog.SelectVersion(versionKey)
             local section = sections[index]
             local items = Changelog.ResolveLocale(data[section.key])
             if type(items) == "table" and #items > 0 then
-                used = addBodyLine(used, section.label, "heading")
-                local text = ""
+                used = addBodyLine(used, section.label, "heading", nil, 0, 6)
                 for lineIndex = 1, #items do
-                    text = text .. "    - " .. colorBrackets(items[lineIndex], Theme.colors.accentAlt)
-                    if lineIndex < #items then
-                        text = text .. "\n"
-                    end
+                    local gap = (lineIndex == #items) and 10 or 4
+                    used = addBodyLine(used, formatBullet(items[lineIndex]), "body", nil, 12, gap)
                 end
-                used = addBodyLine(used, text, "body")
             end
         end
     end
@@ -369,14 +395,14 @@ function Changelog.EnsureFrame(parent)
     end)
     Changelog.overlay = overlay
 
-    local panel = Theme.CreateCard(overlay)
+    local panel = Theme.CreatePopover(overlay)
     panel:SetPoint("TOPLEFT", overlay, "TOPLEFT", 0, 0)
     panel:SetPoint("BOTTOMRIGHT", overlay, "BOTTOMRIGHT", 0, 0)
     panel:EnableMouse(true)
     Changelog.panel = panel
 
     local title = Theme.CreateText(panel, (L and L["CHANGELOG_TITLE"]) or "Changelog", "heading")
-    title:SetPoint("TOPLEFT", panel, "TOPLEFT", BODY_PAD, -14)
+    title:SetPoint("TOPLEFT", panel, "TOPLEFT", BODY_PAD, -16)
 
     local railCard = Theme.CreatePanel(panel, Theme.colors.cardInset, Theme.colors.borderMuted)
     railCard:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -42)
@@ -398,6 +424,7 @@ function Changelog.EnsureFrame(parent)
 
     Changelog.nextButton = Theme.CreateButton(versionBar, CHEVRON_SIZE, CHEVRON_SIZE, ">", "secondary")
     Changelog.nextButton:SetPoint("RIGHT", versionBar, "RIGHT", 0, 0)
+    Changelog.nextButton:SetHitRectInsets(-4, -4, -4, -4)
     Changelog.nextButton.labelOffsetX = 1
     Changelog.nextButton.labelOffsetY = 1
     Changelog.nextButton.labelColor = Theme.colors.accent
@@ -409,6 +436,7 @@ function Changelog.EnsureFrame(parent)
 
     Changelog.prevButton = Theme.CreateButton(versionBar, CHEVRON_SIZE, CHEVRON_SIZE, "<", "secondary")
     Changelog.prevButton:SetPoint("RIGHT", Changelog.nextButton, "LEFT", -4, 0)
+    Changelog.prevButton:SetHitRectInsets(-4, -4, -4, -4)
     Changelog.prevButton.labelOffsetX = 1
     Changelog.prevButton.labelOffsetY = 1
     Changelog.prevButton.labelColor = Theme.colors.accent
@@ -462,12 +490,20 @@ function Changelog.Show()
         Changelog.SelectVersion(nil)
     end
 
+    local wasShown = Changelog.overlay:IsShown()
     Changelog.overlay:Show()
+    if not wasShown then
+        Theme.PlayFadeIn(Changelog.overlay)
+    end
     setHeaderButtonSelected(true)
 end
 
 function Changelog.Hide()
     if Changelog.overlay then
+        if Changelog.overlay.fadeIn then
+            Changelog.overlay.fadeIn:Stop()
+        end
+        Changelog.overlay:SetAlpha(1)
         Changelog.overlay:Hide()
     end
     setHeaderButtonSelected(false)

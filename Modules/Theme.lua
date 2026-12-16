@@ -9,11 +9,14 @@ local Theme = {
         card = { 0.085, 0.085, 0.095, 0.94 },
         cardSoft = { 0.075, 0.075, 0.085, 0.9 },
         cardInset = { 0.06, 0.06, 0.07, 0.95 },
+        -- Opaque surface for Filters / Blacklist / Changelog popovers.
+        popover = { 0.07, 0.07, 0.08, 1 },
         input = { 0.045, 0.045, 0.05, 0.98 },
         border = { 0.16, 0.16, 0.22, 0.92 },
         borderSoft = { 0.13, 0.13, 0.18, 0.85 },
         borderMuted = { 0.11, 0.11, 0.14, 0.8 },
         accent = { 0.38, 0.82, 0.88, 1 },
+        -- Brand partner for GetAddonName / GetOpenAddonLabel only; chrome uses accent.
         accentAlt = { 0.78, 0.62, 0.95, 1 },
         accentSoft = { 0.22, 0.48, 0.55, 0.95 },
         accentDim = { 0.12, 0.28, 0.34, 0.92 },
@@ -26,6 +29,8 @@ local Theme = {
         disabledButton = { 0.22, 0.22, 0.24, 0.96 },
         disabledButtonBorder = { 0.38, 0.38, 0.4, 0.95 },
         disabledButtonText = { 0.62, 0.62, 0.64, 1 },
+        scrim = { 0, 0, 0, 0.55 },
+        scrollTrack = { 0.12, 0.12, 0.14, 0.55 },
     },
 }
 
@@ -166,14 +171,14 @@ function Theme.UpdateButtonColors(button)
     local palette = {
         primary = {
             normal = { bg = colors.accentDim, border = colors.accent, text = colors.text },
-            hover = { bg = colors.accentSoft, border = colors.accentAlt, text = colors.text },
-            active = { bg = colors.accentSoft, border = colors.accentAlt, text = colors.text },
+            hover = { bg = colors.accentSoft, border = colors.accent, text = colors.text },
+            active = { bg = colors.accentSoft, border = colors.accent, text = colors.text },
             disabled = { bg = colors.disabledButton, border = colors.disabledButtonBorder, text = colors.disabledButtonText },
         },
         secondary = {
             normal = { bg = colors.cardInset, border = colors.borderSoft, text = colors.text },
-            hover = { bg = colors.cardSoft, border = colors.accentAlt, text = colors.text },
-            active = { bg = colors.cardSoft, border = colors.accentAlt, text = colors.text },
+            hover = { bg = colors.cardSoft, border = colors.accent, text = colors.text },
+            active = { bg = colors.cardSoft, border = colors.accent, text = colors.text },
             disabled = { bg = colors.cardInset, border = colors.borderMuted, text = colors.textDim },
         },
         danger = {
@@ -185,7 +190,7 @@ function Theme.UpdateButtonColors(button)
         subtle = {
             normal = { bg = colors.card, border = colors.borderMuted, text = colors.textMuted },
             hover = { bg = colors.cardSoft, border = colors.borderSoft, text = colors.text },
-            active = { bg = colors.cardSoft, border = colors.accentAlt, text = colors.text },
+            active = { bg = colors.cardSoft, border = colors.accent, text = colors.text },
             disabled = { bg = colors.cardInset, border = colors.borderMuted, text = colors.textDim },
         },
     }
@@ -279,7 +284,7 @@ end
 
 function Theme.CreateCheckbox(parent, width, text)
     local checkbox = CreateFrame("Button", nil, parent, "BackdropTemplate")
-    checkbox:SetSize(width or 120, 22)
+    checkbox:SetSize(width or 120, 24)
     checkbox.value = false
     checkbox.isHovered = false
 
@@ -289,8 +294,8 @@ function Theme.CreateCheckbox(parent, width, text)
 
     checkbox.indicator = checkbox.box:CreateTexture(nil, "ARTWORK")
     checkbox.indicator:SetColorTexture(Theme.UnpackColor(Theme.colors.accent))
-    checkbox.indicator:SetPoint("TOPLEFT", checkbox.box, "TOPLEFT", 4, -4)
-    checkbox.indicator:SetPoint("BOTTOMRIGHT", checkbox.box, "BOTTOMRIGHT", -4, 4)
+    checkbox.indicator:SetPoint("TOPLEFT", checkbox.box, "TOPLEFT", 3, -3)
+    checkbox.indicator:SetPoint("BOTTOMRIGHT", checkbox.box, "BOTTOMRIGHT", -3, 3)
     checkbox.indicator:Hide()
 
     checkbox.label = Theme.CreateText(checkbox, text or "", "body")
@@ -306,15 +311,14 @@ function Theme.CreateCheckbox(parent, width, text)
 
     function checkbox:RefreshVisual()
         local borderColor = Theme.colors.borderSoft
-        if self.value then
-            borderColor = Theme.colors.accentAlt
-        elseif self.isHovered then
-            borderColor = Theme.colors.accentAlt
+        if self.value or self.isHovered then
+            borderColor = Theme.colors.accent
         end
 
         Theme.ApplySurface(self.box, Theme.colors.input, borderColor)
         self.indicator:SetShown(self.value)
-        local labelColor = self.value and Theme.colors.text or Theme.colors.textMuted
+        -- Enabled labels stay light whether checked or not; dim only when disabled.
+        local labelColor = Theme.colors.text
         if self.visualEnabled == false then
             labelColor = Theme.colors.textDim
         end
@@ -368,9 +372,7 @@ end
 
 function Theme.CreateSearchBox(parent, width, height, placeholderText)
     height = height or 32
-    local accent = Theme.colors.accent
-    local borderIdle = { accent[1], accent[2], accent[3], 0.4 }
-    local wrap = Theme.CreatePanel(parent, Theme.colors.input, borderIdle)
+    local wrap = Theme.CreatePanel(parent, Theme.colors.input, Theme.colors.borderSoft)
     wrap:SetSize(width or 200, height)
     wrap:EnableMouse(true)
 
@@ -380,30 +382,31 @@ function Theme.CreateSearchBox(parent, width, height, placeholderText)
     editBox:SetTextColor(Theme.UnpackColor(Theme.colors.text))
     editBox:SetTextInsets(0, 0, 0, 0)
     editBox:SetMaxLetters(80)
-    editBox:SetPoint("TOPLEFT", wrap, "TOPLEFT", 10, 0)
+    editBox:SetPoint("TOPLEFT", wrap, "TOPLEFT", 12, 0)
     editBox:SetPoint("BOTTOMRIGHT", wrap, "BOTTOMRIGHT", -36, 0)
 
     local placeholder = Theme.CreateText(wrap, placeholderText or SEARCH or "Search", "label")
-    placeholder:SetPoint("LEFT", wrap, "LEFT", 10, 0)
+    placeholder:SetPoint("LEFT", wrap, "LEFT", 12, 0)
     placeholder:SetPoint("RIGHT", wrap, "RIGHT", -36, 0)
     placeholder:SetWordWrap(false)
     if placeholder.SetMaxLines then
         placeholder:SetMaxLines(1)
     end
 
-    local clear = Theme.CreateButton(wrap, 24, 24, "X", "secondary")
-    clear:SetPoint("RIGHT", wrap, "RIGHT", -4, 0)
+    local clear = Theme.CreateButton(wrap, 28, 28, "X", "secondary")
+    clear:SetPoint("RIGHT", wrap, "RIGHT", -2, 0)
     clear.labelOffsetX = 1
     clear.labelOffsetY = 1
     clear.Label:ClearAllPoints()
     clear.Label:SetPoint("CENTER", 1, 1)
+    clear:SetHitRectInsets(-2, -2, -2, -2)
     clear:Hide()
 
     local function refreshChrome()
         local focused = editBox:HasFocus()
         local text = editBox:GetText() or ""
         local hasText = text ~= ""
-        local border = focused and Theme.colors.accentAlt or borderIdle
+        local border = focused and Theme.colors.accent or Theme.colors.borderSoft
         Theme.ApplySurface(wrap, Theme.colors.input, border)
         placeholder:SetShown(not hasText and not focused)
         clear:SetShown(hasText)
@@ -537,6 +540,46 @@ function Theme.CreateCard(parent, width, height)
     return card
 end
 
+function Theme.CreatePopover(parent, width, height)
+    local panel = Theme.CreatePanel(parent, Theme.colors.popover, Theme.colors.borderSoft)
+    if width then
+        panel:SetWidth(width)
+    end
+    if height then
+        panel:SetHeight(height)
+    end
+    return panel
+end
+
+-- Short ease-out fade for overlays. SetToFinalAlpha(true) keeps alpha at 1
+-- after finish instead of reverting to 0.
+function Theme.PlayFadeIn(frame, duration)
+    if not frame then
+        return
+    end
+    duration = duration or 0.12
+    if frame.fadeIn then
+        frame.fadeIn:Stop()
+    else
+        local group = frame:CreateAnimationGroup()
+        group:SetToFinalAlpha(true)
+        local alpha = group:CreateAnimation("Alpha")
+        alpha:SetFromAlpha(0)
+        alpha:SetToAlpha(1)
+        alpha:SetDuration(duration)
+        alpha:SetSmoothing("OUT")
+        group:SetScript("OnFinished", function()
+            frame:SetAlpha(1)
+        end)
+        group:SetScript("OnStop", function()
+            frame:SetAlpha(1)
+        end)
+        frame.fadeIn = group
+    end
+    frame:SetAlpha(0)
+    frame.fadeIn:Play()
+end
+
 function Theme.SetCardTone(card, tone)
     local border = Theme.colors.borderSoft
     if tone == "accent" then
@@ -570,14 +613,14 @@ function Theme.CreateStyledScrollArea(parent, contentWidth)
     scrollBar:Hide()
 
     local track = scrollBar:CreateTexture(nil, "BACKGROUND")
-    Theme.ApplyGradient(track, "VERTICAL", { 0.10, 0.22, 0.28, 0.35 }, { 0.22, 0.14, 0.32, 0.35 })
+    track:SetColorTexture(Theme.UnpackColor(Theme.colors.scrollTrack))
     track:SetPoint("TOP", scrollBar, "TOP", 0, 0)
     track:SetPoint("BOTTOM", scrollBar, "BOTTOM", 0, 0)
     track:SetWidth(3)
 
     local thumb = CreateFrame("Button", nil, scrollBar, "BackdropTemplate")
     Theme.ApplySurface(thumb, Theme.colors.accentDim, Theme.colors.accent)
-    thumb:SetWidth(7)
+    thumb:SetWidth(8)
     thumb:SetPoint("TOP", scrollBar, "TOP", 0, 0)
     thumb:RegisterForClicks("LeftButtonDown", "LeftButtonUp")
     scrollBar.thumb = thumb
@@ -667,7 +710,7 @@ function Theme.CreateStyledScrollArea(parent, contentWidth)
 
     thumb:SetScript("OnMouseDown", function(self)
         self.isDragging = true
-        Theme.ApplySurface(self, Theme.colors.accentSoft, Theme.colors.accentAlt)
+        Theme.ApplySurface(self, Theme.colors.accentSoft, Theme.colors.accent)
         self:SetScript("OnUpdate", scrollFromCursor)
         scrollFromCursor()
     end)
@@ -681,11 +724,11 @@ function Theme.CreateStyledScrollArea(parent, contentWidth)
         self:SetScript("OnUpdate", nil)
     end)
     thumb:SetScript("OnEnter", function(self)
-        Theme.ApplySurface(self, Theme.colors.accentSoft, Theme.colors.accentAlt)
+        Theme.ApplySurface(self, Theme.colors.accentSoft, Theme.colors.accent)
     end)
     thumb:SetScript("OnLeave", function(self)
         if self.isDragging then
-            Theme.ApplySurface(self, Theme.colors.accentSoft, Theme.colors.accentAlt)
+            Theme.ApplySurface(self, Theme.colors.accentSoft, Theme.colors.accent)
         else
             Theme.ApplySurface(self, Theme.colors.accentDim, Theme.colors.accent)
         end

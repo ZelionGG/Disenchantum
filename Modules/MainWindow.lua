@@ -13,23 +13,72 @@ local BAG_ROW_SPACING = 56
 local BAG_HEADER_HEIGHT = 28
 local BAG_HEADER_SPACING = 32
 local QUEUE_ROW_SPACING = 56
-local LIST_TOP_PADDING = 10
+local LIST_TOP_PADDING = 8
 local ITEM_ICON_SIZE = 32
 local ITEM_ROW_HEIGHT = 48
+local ITEM_ICON_INSET = 12
+local ITEM_TEXT_GAP = 12
+local ITEM_ACTION_INSET = 12
+local ITEM_ACTION_SIZE = 28
+local QUEUE_INDEX_WIDTH = 28
 local BAG_CRAFTED_ICON_SIZE = 16
 local QUEUE_CRAFTED_ICON_SIZE = 24
 local BAG_CRAFTED_ICON_GAP = 4
-local BAG_TITLE_RIGHT_INSET = 50
-local BLACKLIST_TITLE_RIGHT_INSET = 44
+local BAG_TITLE_RIGHT_INSET = 52
+local BLACKLIST_TITLE_RIGHT_INSET = 48
 local SESSION_CHIP_SIZE = 28
-local SESSION_CHIP_GAP = 6
+local SESSION_CHIP_GAP = 8
 local SESSION_OVERFLOW_COLS = 6
 local SESSION_OVERFLOW_MAX_HEIGHT = 180
 local QUEUE_DRAG_THRESHOLD = 6
 local QUEUE_DOUBLE_CLICK = 0.35
+-- Quality / Crafted rows and Expansion scroll rows share one count column
+-- (panel pad 16 + scroll inset 8 + expansion width = quality width).
+local FILTER_EXPANSION_ROW_WIDTH = 252
+local FILTER_ROW_WIDTH = 260
 
 local function mediaTexture(fileName)
     return "Interface\\AddOns\\" .. addon.name .. "\\Media\\" .. fileName
+end
+
+-- Axis-aligned bars so the mark is centered on the button, not on font metrics.
+local function attachActionMark(button, kind)
+    button.skipPlaceLabel = true
+
+    local mark = CreateFrame("Frame", nil, button)
+    mark:SetSize(8, 8)
+    mark:SetPoint("CENTER", button, "CENTER", 0, 0)
+    mark:EnableMouse(false)
+
+    local function bar(width, height, color)
+        local texture = mark:CreateTexture(nil, "ARTWORK")
+        texture:SetSize(width, height)
+        texture:SetPoint("CENTER", mark, "CENTER", 0, 0)
+        texture:SetColorTexture(Theme.UnpackColor(color))
+        return texture
+    end
+
+    if kind == "plus" then
+        bar(8, 2, Theme.colors.accent)
+        bar(2, 8, Theme.colors.accent)
+    else
+        local left = bar(8, 2, Theme.colors.text)
+        local right = bar(8, 2, Theme.colors.text)
+        left:SetRotation(math.pi / 4)
+        right:SetRotation(-math.pi / 4)
+    end
+
+    button:HookScript("OnMouseDown", function(self)
+        if self.visualEnabled == false or (self.IsEnabled and not self:IsEnabled()) then
+            return
+        end
+        mark:ClearAllPoints()
+        mark:SetPoint("CENTER", self, "CENTER", 0, -1)
+    end)
+    button:HookScript("OnMouseUp", function(self)
+        mark:ClearAllPoints()
+        mark:SetPoint("CENTER", self, "CENTER", 0, 0)
+    end)
 end
 
 local MainWindow = {}
@@ -388,6 +437,7 @@ end
 local function paintSessionChip(chip, entry)
     L = L or addon.L
     chip.isOverflow = false
+    chip.itemID = entry.itemID
     chip.itemLink = entry.itemLink
     chip.IconWrap.Texture:Show()
     chip.IconWrap:SetIcon(entry.icon)
@@ -492,9 +542,15 @@ function MainWindow:ToggleSessionOverflow()
     end
 
     self:CloseBagMenus()
+    local wasShown = self.filtersOverlay:IsShown()
     self.filtersOverlay:Show()
     self.filtersOverlay:SetFrameLevel((self.frame:GetFrameLevel() or 100) + 20)
-    self.sessionOverflowPanel:SetFrameLevel(self.filtersOverlay:GetFrameLevel() + 2)
+    if not wasShown then
+        Theme.PlayFadeIn(self.filtersOverlay)
+    end
+    local overlayLevel = self.filtersOverlay:GetFrameLevel()
+    self.sessionOverflowPanel:SetFrameLevel(overlayLevel + 2)
+    self:RaiseMenuTrigger(self.sessionOverflowChip, overlayLevel)
     self.sessionOverflowPanel:Show()
     self:RefreshSessionOverflow()
 end
@@ -508,8 +564,12 @@ function MainWindow:RefreshSession()
     local session = addon.Session
     local itemCount = (session and session.itemsDisenchanted) or 0
     self.sessionCount:SetText((L["FMT_SESSION_ITEMS"]):format(itemCount))
-    local countWidth = math.max(72, (self.sessionCount:GetStringWidth() or 72) + 4)
-    self.sessionCountHit:SetSize(countWidth, 22)
+    local textWidth = math.ceil(self.sessionCount:GetStringWidth() or 0)
+    local countWidth = math.max(72, math.ceil((textWidth + 4) / 4) * 4)
+    local wasRefreshing = self._refreshingSession
+    self._refreshingSession = true
+    self.sessionCountHit:SetSize(countWidth, 24)
+    self._refreshingSession = wasRefreshing
 
     local fingerprint = tostring(itemCount)
     if session and session.reagents then
@@ -523,6 +583,12 @@ function MainWindow:RefreshSession()
         end
     end
     if fingerprint == self.sessionFingerprint then
+        for index = 1, #(self.sessionChipPool or {}) do
+            local chip = self.sessionChipPool[index]
+            if chip and chip:IsShown() and not chip.isOverflow and chip.itemID then
+                applySessionChipUse(chip, chip.itemID)
+            end
+        end
         return
     end
     self.sessionFingerprint = fingerprint
@@ -530,8 +596,13 @@ function MainWindow:RefreshSession()
     local reagents = (session and session.GetReagents and session.GetReagents()) or {}
     reagents = pinUsableReagents(reagents)
     local hasReagents = #reagents > 0
-    self.sessionEmpty:SetShown(itemCount == 0 and not hasReagents)
+    local sessionEmpty = itemCount == 0 and not hasReagents
+    self.sessionEmpty:SetShown(sessionEmpty)
+    self.sessionCountHit:SetShown(not sessionEmpty)
     self.sessionChips:SetShown(hasReagents)
+    if self.sessionReset and self.sessionReset.SetVisualEnabled then
+        self.sessionReset:SetVisualEnabled(not sessionEmpty)
+    end
 
     local chipWidth = SESSION_CHIP_SIZE + 2
     local stride = chipWidth + SESSION_CHIP_GAP
@@ -567,6 +638,7 @@ function MainWindow:RefreshSession()
         used = shown + 1
         local chip = self:AcquireSessionChip(used)
         chip.isOverflow = true
+        chip.itemID = nil
         chip.itemLink = nil
         chip.IconWrap.Texture:Hide()
         chip.IconWrap:SetQuality(nil)
@@ -614,8 +686,31 @@ function MainWindow:RefreshQueueCount(snapshot)
     self.queueCount:SetText((L["FMT_QUEUE_COUNT"]):format(queued, queued + bagCount))
 end
 
+function MainWindow:RestoreMenuTrigger()
+    if self.raisedMenuTrigger and self.raisedMenuTriggerLevel then
+        self.raisedMenuTrigger:SetFrameLevel(self.raisedMenuTriggerLevel)
+    end
+    self.raisedMenuTrigger = nil
+    self.raisedMenuTriggerLevel = nil
+end
+
+function MainWindow:RaiseMenuTrigger(button, overlayLevel)
+    self:RestoreMenuTrigger()
+    if not button then
+        return
+    end
+    self.raisedMenuTrigger = button
+    self.raisedMenuTriggerLevel = button:GetFrameLevel()
+    button:SetFrameLevel(overlayLevel + 2)
+end
+
 function MainWindow:CloseBagMenus()
+    self:RestoreMenuTrigger()
     if self.filtersOverlay then
+        if self.filtersOverlay.fadeIn then
+            self.filtersOverlay.fadeIn:Stop()
+        end
+        self.filtersOverlay:SetAlpha(1)
         self.filtersOverlay:Hide()
     end
     if self.filtersButton then
@@ -687,6 +782,26 @@ function MainWindow:RefreshBagViewRadios()
     end
 end
 
+function MainWindow:ClampFiltersPanelHeight()
+    local panel = self.filtersPanel
+    local button = self.filtersButton
+    local frame = self.frame
+    if not panel or not button or not frame then
+        return
+    end
+
+    local buttonBottom = button:GetBottom()
+    local frameBottom = frame:GetBottom()
+    if not buttonBottom or not frameBottom then
+        return
+    end
+
+    local available = math.floor(buttonBottom - frameBottom - 24)
+    local maxHeight = math.max(240, available)
+    local height = math.min(self.filtersPanelNaturalHeight or 480, maxHeight)
+    panel:SetHeight(height)
+end
+
 function MainWindow:OpenBagMenu(which)
     if not self.filtersOverlay then
         return
@@ -694,6 +809,7 @@ function MainWindow:OpenBagMenu(which)
 
     if which == "filters" then
         self:RefreshFilters()
+        self:ClampFiltersPanelHeight()
     elseif which == "blacklist" then
         self:RefreshBlacklistList()
     else
@@ -716,8 +832,12 @@ function MainWindow:OpenBagMenu(which)
         self.sessionOverflowPanel:Hide()
     end
 
+    local wasShown = self.filtersOverlay:IsShown()
     self.filtersOverlay:Show()
     self.filtersOverlay:SetFrameLevel((self.frame:GetFrameLevel() or 100) + 20)
+    if not wasShown then
+        Theme.PlayFadeIn(self.filtersOverlay)
+    end
     local overlayLevel = self.filtersOverlay:GetFrameLevel()
     if self.filtersPanel then
         self.filtersPanel:SetFrameLevel(overlayLevel + 2)
@@ -731,6 +851,17 @@ function MainWindow:OpenBagMenu(which)
     if self.blacklistPanel then
         self.blacklistPanel:SetFrameLevel(overlayLevel + 2)
     end
+    local trigger
+    if which == "filters" then
+        trigger = self.filtersButton
+    elseif which == "order" then
+        trigger = self.orderByButton
+    elseif which == "group" then
+        trigger = self.groupByButton
+    elseif which == "blacklist" then
+        trigger = self.blacklistButton
+    end
+    self:RaiseMenuTrigger(trigger, overlayLevel)
     if self.filtersButton then
         self.filtersButton:SetSelected(which == "filters")
     end
@@ -771,11 +902,11 @@ function MainWindow:CreateBagRow()
     Theme.UpdateButtonColors(row)
 
     row.IconWrap = Theme.CreateItemIcon(row, ITEM_ICON_SIZE)
-    row.IconWrap:SetPoint("LEFT", row, "LEFT", 8, 0)
+    row.IconWrap:SetPoint("LEFT", row, "LEFT", ITEM_ICON_INSET, 0)
     row.IconWrap:EnableMouse(false)
 
     row.Title = Theme.CreateText(row, "", "body")
-    row.Title:SetPoint("TOPLEFT", row.IconWrap, "TOPRIGHT", 10, 0)
+    row.Title:SetPoint("TOPLEFT", row.IconWrap, "TOPRIGHT", ITEM_TEXT_GAP, 0)
     row.Title:SetPoint("RIGHT", row, "RIGHT", -BAG_TITLE_RIGHT_INSET, 0)
     row.Title:SetJustifyH("LEFT")
     row.Title:SetWordWrap(false)
@@ -789,19 +920,11 @@ function MainWindow:CreateBagRow()
     row.Meta:SetWordWrap(false)
     row.Meta:SetMaxLines(1)
 
-    row.Add = Theme.CreateButton(row, 24, 24, "+", "secondary")
-    row.Add:SetPoint("RIGHT", row, "RIGHT", -10, 0)
-    -- Larger "+" sits a bit low in 24px; nudge Y more than X.
-    row.Add.labelOffsetX = 1
-    row.Add.labelOffsetY = 2
-    row.Add.Label:ClearAllPoints()
-    row.Add.Label:SetPoint("CENTER", 1, 2)
-    row.Add.labelColor = Theme.colors.accent
-    Theme.SetFontColor(row.Add.Label, Theme.colors.accent)
-    local plusFont, plusSize, plusFlags = row.Add.Label:GetFont()
-    if plusFont then
-        row.Add.Label:SetFont(plusFont, (plusSize or 14) + 2, plusFlags)
-    end
+    row.Add = Theme.CreateButton(row, ITEM_ACTION_SIZE, ITEM_ACTION_SIZE, "", "secondary")
+    row.Add:SetPoint("RIGHT", row, "RIGHT", -ITEM_ACTION_INSET, 0)
+    row.Add:SetHitRectInsets(-2, -2, -2, -2)
+    attachActionMark(row.Add, "plus")
+
     row.Add:SetScript("OnClick", function()
         if row.bag and row.slot then
             Queue.AddFromBag(row.bag, row.slot)
@@ -902,16 +1025,16 @@ function MainWindow:CreateBagRow()
 end
 
 function MainWindow:CreateBlacklistRow()
-    local row = Theme.CreateCard(self.blacklistListContent, nil, 48)
+    local row = Theme.CreateCard(self.blacklistListContent, nil, ITEM_ROW_HEIGHT)
     row:EnableMouse(true)
 
-    row.IconWrap = Theme.CreateItemIcon(row, 32)
-    row.IconWrap:SetPoint("LEFT", row, "LEFT", 8, 0)
+    row.IconWrap = Theme.CreateItemIcon(row, ITEM_ICON_SIZE)
+    row.IconWrap:SetPoint("LEFT", row, "LEFT", ITEM_ICON_INSET, 0)
     row.IconWrap:EnableMouse(false)
 
     row.Title = Theme.CreateText(row, "", "body")
     row.titleRightInset = BLACKLIST_TITLE_RIGHT_INSET
-    row.Title:SetPoint("LEFT", row.IconWrap, "RIGHT", 10, 0)
+    row.Title:SetPoint("LEFT", row.IconWrap, "RIGHT", ITEM_TEXT_GAP, 0)
     row.Title:SetPoint("RIGHT", row, "RIGHT", -BLACKLIST_TITLE_RIGHT_INSET, 0)
     row.Title:SetJustifyH("LEFT")
     row.Title:SetWordWrap(false)
@@ -919,11 +1042,10 @@ function MainWindow:CreateBlacklistRow()
 
     row.CraftedIcon = createCraftedIcon(row, BAG_CRAFTED_ICON_SIZE)
 
-    row.Delete = Theme.CreateButton(row, 24, 24, "X", "danger")
-    row.Delete:SetPoint("RIGHT", row, "RIGHT", -10, 0)
-    row.Delete.labelOffsetX = 1
-    row.Delete.labelOffsetY = 1
-    row.Delete.Label:SetPoint("CENTER", 1, 1)
+    row.Delete = Theme.CreateButton(row, ITEM_ACTION_SIZE, ITEM_ACTION_SIZE, "", "danger")
+    row.Delete:SetPoint("RIGHT", row, "RIGHT", -ITEM_ACTION_INSET, 0)
+    row.Delete:SetHitRectInsets(-2, -2, -2, -2)
+    attachActionMark(row.Delete, "x")
 
     row.Delete:SetScript("OnClick", function()
         if row.itemID then
@@ -1094,6 +1216,9 @@ function MainWindow:RefreshBagList(snapshot)
         end
     end
     self.bagEmpty:SetShown(#items == 0)
+    if self.addAllButton and self.addAllButton.SetVisualEnabled then
+        self.addAllButton:SetVisualEnabled(#items > 0)
+    end
     self.bagListContent:SetHeight(math.max(1, yOffset))
     if self.bagScroll and self.bagScroll.UpdateScrollBar then
         self.bagScroll:UpdateScrollBar()
@@ -1184,7 +1309,7 @@ function MainWindow:RefreshQueueDragHighlights()
             if self.queueDragState and row.queueIndex == self.queueDragState.sourceIndex then
                 Theme.ApplySurface(row, Theme.colors.cardSoft, Theme.colors.accentSoft)
             elseif row.isHovered and not self.queueDragState then
-                Theme.ApplySurface(row, Theme.colors.cardSoft, Theme.colors.accentAlt)
+                Theme.ApplySurface(row, Theme.colors.cardSoft, Theme.colors.accent)
             elseif row.queueIndex == 1 then
                 Theme.SetCardTone(row, "accent")
             else
@@ -1385,19 +1510,19 @@ function MainWindow:EnsureDragGhost()
     ghost:Hide()
 
     ghost.IconWrap = Theme.CreateItemIcon(ghost, ITEM_ICON_SIZE)
-    ghost.IconWrap:SetPoint("LEFT", ghost, "LEFT", 8, 0)
+    ghost.IconWrap:SetPoint("LEFT", ghost, "LEFT", ITEM_ICON_INSET, 0)
     ghost.IconWrap:EnableMouse(false)
 
     ghost.Title = Theme.CreateText(ghost, "", "body")
-    ghost.Title:SetPoint("TOPLEFT", ghost.IconWrap, "TOPRIGHT", 8, 0)
-    ghost.Title:SetPoint("RIGHT", ghost, "RIGHT", -10, 0)
+    ghost.Title:SetPoint("TOPLEFT", ghost.IconWrap, "TOPRIGHT", ITEM_TEXT_GAP, 0)
+    ghost.Title:SetPoint("RIGHT", ghost, "RIGHT", -ITEM_ACTION_INSET, 0)
     ghost.Title:SetJustifyH("LEFT")
     ghost.Title:SetWordWrap(false)
     ghost.Title:SetMaxLines(1)
 
     ghost.Meta = Theme.CreateText(ghost, "", "muted")
     ghost.Meta:SetPoint("TOPLEFT", ghost.Title, "BOTTOMLEFT", 0, -4)
-    ghost.Meta:SetPoint("RIGHT", ghost, "RIGHT", -10, 0)
+    ghost.Meta:SetPoint("RIGHT", ghost, "RIGHT", -ITEM_ACTION_INSET, 0)
     ghost.Meta:SetWordWrap(false)
     ghost.Meta:SetMaxLines(1)
 
@@ -1557,30 +1682,31 @@ function MainWindow:CreateQueueRow(index)
     row:EnableMouse(true)
 
     row.IconWrap = Theme.CreateItemIcon(row, ITEM_ICON_SIZE)
-    row.IconWrap:SetPoint("LEFT", row, "LEFT", 10, 0)
+    row.IconWrap:SetPoint("LEFT", row, "LEFT", ITEM_ICON_INSET, 0)
     row.IconWrap:EnableMouse(false)
 
-    row.IndexLabel = Theme.CreateText(row, "", "label")
-    row.IndexLabel:SetPoint("TOPLEFT", row.IconWrap, "TOPRIGHT", 10, 2)
-
+    -- Fixed-width index column so Title/Meta match Bags vertically and align across #1..#30.
     row.Title = Theme.CreateText(row, "", "body")
-    row.Title:SetPoint("TOPLEFT", row.IndexLabel, "TOPRIGHT", 8, 0)
-    row.Title:SetPoint("RIGHT", row, "RIGHT", -50, 0)
+    row.Title:SetPoint("TOPLEFT", row.IconWrap, "TOPRIGHT", ITEM_TEXT_GAP + QUEUE_INDEX_WIDTH + 4, 0)
+    row.Title:SetPoint("RIGHT", row, "RIGHT", -BAG_TITLE_RIGHT_INSET, 0)
     row.Title:SetWordWrap(false)
     row.Title:SetMaxLines(1)
 
+    row.IndexLabel = Theme.CreateText(row, "", "label")
+    row.IndexLabel:SetWidth(QUEUE_INDEX_WIDTH)
+    row.IndexLabel:SetJustifyH("LEFT")
+    row.IndexLabel:SetPoint("RIGHT", row.Title, "LEFT", -4, 0)
+
     row.Meta = Theme.CreateText(row, "", "muted")
-    row.Meta:SetPoint("TOPLEFT", row.IndexLabel, "BOTTOMLEFT", 0, -4)
-    row.Meta:SetPoint("RIGHT", row, "RIGHT", -50, 0)
+    row.Meta:SetPoint("TOPLEFT", row.Title, "BOTTOMLEFT", 0, -4)
+    row.Meta:SetPoint("RIGHT", row, "RIGHT", -BAG_TITLE_RIGHT_INSET, 0)
     row.Meta:SetWordWrap(false)
     row.Meta:SetMaxLines(1)
 
-    row.Delete = Theme.CreateButton(row, 24, 24, "X", "danger")
-    row.Delete:SetPoint("RIGHT", row, "RIGHT", -10, 0)
-    -- GameFontHighlight "X" sits low and left in 24px.
-    row.Delete.labelOffsetX = 1
-    row.Delete.labelOffsetY = 1
-    row.Delete.Label:SetPoint("CENTER", 1, 1)
+    row.Delete = Theme.CreateButton(row, ITEM_ACTION_SIZE, ITEM_ACTION_SIZE, "", "danger")
+    row.Delete:SetPoint("RIGHT", row, "RIGHT", -ITEM_ACTION_INSET, 0)
+    row.Delete:SetHitRectInsets(-2, -2, -2, -2)
+    attachActionMark(row.Delete, "x")
 
     row.CraftedIcon = createCraftedIcon(row, QUEUE_CRAFTED_ICON_SIZE, "UI-HUD-Minimap-CraftingOrder-Up-2x")
     row.CraftedIcon:SetPoint("CENTER", row, "CENTER", 0, 0)
@@ -1685,6 +1811,9 @@ function MainWindow:RefreshQueueList()
     end
 
     self.queueEmpty:SetShown(#entries == 0)
+    if self.clearButton and self.clearButton.SetVisualEnabled then
+        self.clearButton:SetVisualEnabled(#entries > 0)
+    end
     self.queueContent:SetHeight(math.max(1, LIST_TOP_PADDING + (#entries * QUEUE_ROW_SPACING)))
     if self.queueScroll and self.queueScroll.UpdateScrollBar then
         self.queueScroll:UpdateScrollBar()
@@ -1885,7 +2014,7 @@ function MainWindow:Initialize()
     logo:SetTexture(mediaTexture("icon-small.png"), nil, nil, "LINEAR")
 
     local title = Theme.CreateText(header, Theme.GetAddonName(), "heading")
-    title:SetPoint("TOPLEFT", logo, "TOPRIGHT", 10, 2)
+    title:SetPoint("TOPLEFT", logo, "TOPRIGHT", 12, 2)
     Theme.SetFontColor(title, { 1, 1, 1, 1 })
 
     local subtitle = Theme.CreateText(header, L["WINDOW_SUBTITLE"], "muted")
@@ -1893,29 +2022,25 @@ function MainWindow:Initialize()
     subtitle:SetJustifyH("LEFT")
     subtitle:SetWordWrap(false)
 
-    local accentLine = header:CreateTexture(nil, "BORDER")
-    Theme.ApplyGradient(accentLine, "HORIZONTAL", Theme.colors.accent, Theme.colors.accentAlt)
-    accentLine:SetSize(180, 2)
-    accentLine:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 14, 0)
-
     local closeButton = CreateFrame("Button", nil, header)
-    closeButton:SetSize(24, 24)
-    closeButton:SetPoint("RIGHT", header, "RIGHT", -14, 0)
+    closeButton:SetSize(28, 28)
+    closeButton:SetPoint("RIGHT", header, "RIGHT", -12, 0)
+    closeButton:SetHitRectInsets(-4, -4, -4, -4)
     closeButton.Text = Theme.CreateText(closeButton, "X", "heading")
-    closeButton.Text:SetPoint("CENTER", closeButton, "CENTER", 0, -1)
-    Theme.SetFontColor(closeButton.Text, Theme.colors.accentAlt)
+    closeButton.Text:SetPoint("CENTER", closeButton, "CENTER", 1, 1)
+    Theme.SetFontColor(closeButton.Text, Theme.colors.textMuted)
     closeButton:SetScript("OnEnter", function(buttonFrame)
         Theme.SetFontColor(buttonFrame.Text, Theme.colors.text)
     end)
     closeButton:SetScript("OnLeave", function(buttonFrame)
-        Theme.SetFontColor(buttonFrame.Text, Theme.colors.accentAlt)
+        Theme.SetFontColor(buttonFrame.Text, Theme.colors.textMuted)
     end)
     closeButton:SetScript("OnClick", function()
         frame:Hide()
     end)
 
-    self.changelogButton = Theme.CreateButton(header, 118, 26, L["BUTTON_CHANGELOG"], "secondary")
-    self.changelogButton:SetPoint("RIGHT", closeButton, "LEFT", -16, 0)
+    self.changelogButton = Theme.CreateButton(header, 120, 28, L["BUTTON_CHANGELOG"], "secondary")
+    self.changelogButton:SetPoint("RIGHT", closeButton, "LEFT", -12, 0)
     self.changelogButton.Label:SetWordWrap(false)
     self.changelogButton:SetScript("OnClick", function()
         MainWindow:CloseBagMenus()
@@ -1996,12 +2121,7 @@ function MainWindow:Initialize()
         MainWindow:ToggleBagMenu("group")
     end)
 
-    local searchPlaceholder = SEARCH or "Search"
-    local searchCriteria = L["SEARCH_CRITERIA"]
-    if searchCriteria and searchCriteria ~= "" then
-        searchPlaceholder = searchPlaceholder .. " (" .. searchCriteria .. ")"
-    end
-    self.bagSearch = Theme.CreateSearchBox(self.sidebar, SIDEBAR_WIDTH - 32, 32, searchPlaceholder)
+    self.bagSearch = Theme.CreateSearchBox(self.sidebar, SIDEBAR_WIDTH - 32, 32, L["SEARCH_PLACEHOLDER"] or SEARCH or "Search")
     self.bagSearch:SetPoint("TOPLEFT", self.sidebar, "TOPLEFT", 16, -112)
     self.bagSearch:SetPoint("RIGHT", self.sidebar, "RIGHT", -16, 0)
     self.bagSearch:SetOnFocusGained(function()
@@ -2017,6 +2137,7 @@ function MainWindow:Initialize()
     self.addAllButton:SetPoint("BOTTOMLEFT", self.sidebar, "BOTTOMLEFT", 16, 16)
     self.addAllButton:SetPoint("BOTTOMRIGHT", self.sidebar, "BOTTOMRIGHT", -16, 16)
     self.addAllButton:SetHeight(32)
+    self.addAllButton:SetVisualEnabled(false)
     self.addAllButton:SetScript("OnClick", function()
         Queue.AddAllMatching({ search = MainWindow:GetSearchQuery() })
     end)
@@ -2057,7 +2178,7 @@ function MainWindow:Initialize()
 
     self.bagScrollCard = Theme.CreatePanel(self.sidebar, Theme.colors.cardInset, Theme.colors.borderMuted)
     self.bagScrollCard:SetPoint("TOPLEFT", self.sidebar, "TOPLEFT", 16, -152)
-    self.bagScrollCard:SetPoint("BOTTOMRIGHT", self.blacklistButton, "TOPRIGHT", 0, 10)
+    self.bagScrollCard:SetPoint("BOTTOMRIGHT", self.blacklistButton, "TOPRIGHT", 0, 12)
     self.bagScrollCard:EnableMouse(true)
     self.bagScrollCard:SetScript("OnMouseUp", function()
         if self.queueDragState then
@@ -2067,7 +2188,7 @@ function MainWindow:Initialize()
 
     self.bagScroll, self.bagListContent = Theme.CreateStyledScrollArea(self.bagScrollCard, SIDEBAR_WIDTH - 70)
     self.bagScroll:SetPoint("TOPLEFT", self.bagScrollCard, "TOPLEFT", 8, -8)
-    self.bagScroll:SetPoint("BOTTOMRIGHT", self.bagScrollCard, "BOTTOMRIGHT", -22, 10)
+    self.bagScroll:SetPoint("BOTTOMRIGHT", self.bagScrollCard, "BOTTOMRIGHT", -24, 8)
     self.bagScroll:HookScript("OnSizeChanged", function(_, width)
         if width and width > 0 then
             self.bagListContent:SetWidth(width)
@@ -2091,12 +2212,12 @@ function MainWindow:Initialize()
     self.workspace:SetPoint("TOPLEFT", self.sidebar, "TOPRIGHT", 16, 0)
     self.workspace:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 64)
 
-    local queueToolbar = Theme.CreateCard(self.workspace, nil, 58)
+    local queueToolbar = Theme.CreateCard(self.workspace, nil, 60)
     queueToolbar:SetPoint("TOPLEFT", self.workspace, "TOPLEFT", 16, -16)
     queueToolbar:SetPoint("TOPRIGHT", self.workspace, "TOPRIGHT", -16, -16)
 
     local queueTitle = Theme.CreateText(queueToolbar, L["WORKSPACE_QUEUE_TITLE"], "heading")
-    queueTitle:SetPoint("TOPLEFT", queueToolbar, "TOPLEFT", 14, -10)
+    queueTitle:SetPoint("TOPLEFT", queueToolbar, "TOPLEFT", 16, -12)
 
     self.queueCount = Theme.CreateText(queueToolbar, "", "label")
     self.queueCount:SetPoint("LEFT", queueTitle, "RIGHT", 12, 0)
@@ -2104,10 +2225,11 @@ function MainWindow:Initialize()
 
     local queueDesc = Theme.CreateText(queueToolbar, L["WORKSPACE_QUEUE_DESC"], "muted")
     queueDesc:SetPoint("TOPLEFT", queueTitle, "BOTTOMLEFT", 0, -4)
-    queueDesc:SetPoint("RIGHT", queueToolbar, "RIGHT", -100, 0)
+    queueDesc:SetPoint("RIGHT", queueToolbar, "RIGHT", -104, 0)
 
-    self.clearButton = Theme.CreateButton(queueToolbar, 78, 26, L["BUTTON_CLEAR_QUEUE"], "danger")
-    self.clearButton:SetPoint("RIGHT", queueToolbar, "RIGHT", -14, 0)
+    self.clearButton = Theme.CreateButton(queueToolbar, 80, 28, L["BUTTON_CLEAR_QUEUE"], "danger")
+    self.clearButton:SetPoint("RIGHT", queueToolbar, "RIGHT", -12, 0)
+    self.clearButton:SetVisualEnabled(false)
     self.clearButton:SetScript("OnClick", function()
         Queue.Clear()
     end)
@@ -2119,31 +2241,32 @@ function MainWindow:Initialize()
     deButton:SetHeight(48)
 
     self.sessionCard = Theme.CreateCard(self.workspace, nil, 44)
-    self.sessionCard:SetPoint("BOTTOMLEFT", deButton, "TOPLEFT", 0, 10)
-    self.sessionCard:SetPoint("BOTTOMRIGHT", deButton, "TOPRIGHT", 0, 10)
+    self.sessionCard:SetPoint("BOTTOMLEFT", deButton, "TOPLEFT", 0, 12)
+    self.sessionCard:SetPoint("BOTTOMRIGHT", deButton, "TOPRIGHT", 0, 12)
 
     self.sessionCountHit = CreateFrame("Button", nil, self.sessionCard)
     self.sessionCountHit:SetPoint("LEFT", self.sessionCard, "LEFT", 12, 0)
-    self.sessionCountHit:SetSize(72, 22)
+    self.sessionCountHit:SetSize(72, 24)
     self.sessionCountHit:SetScript("OnEnter", function(hit)
         showSessionTooltip(hit)
     end)
     self.sessionCountHit:SetScript("OnLeave", hideTooltip)
 
     self.sessionCount = Theme.CreateText(self.sessionCountHit, "", "label")
-    self.sessionCount:SetAllPoints(self.sessionCountHit)
+    self.sessionCount:SetPoint("LEFT", self.sessionCountHit, "LEFT", 0, 0)
     self.sessionCount:SetJustifyH("LEFT")
     self.sessionCount:SetWordWrap(false)
     Theme.SetFontColor(self.sessionCount, Theme.colors.textMuted)
 
-    self.sessionReset = Theme.CreateButton(self.sessionCard, 96, 26, RESET, "secondary")
-    self.sessionReset:SetPoint("RIGHT", self.sessionCard, "RIGHT", -10, 0)
+    self.sessionReset = Theme.CreateButton(self.sessionCard, 96, 28, RESET, "secondary")
+    self.sessionReset:SetPoint("RIGHT", self.sessionCard, "RIGHT", -12, 0)
+    self.sessionReset:SetVisualEnabled(false)
     self.sessionReset:SetScript("OnClick", function()
         addon.Session.Reset()
     end)
 
     self.autoLootToggle = Theme.CreateCheckbox(self.sessionCard, 168, L["LABEL_AUTO_LOOT_REAGENTS"])
-    self.autoLootToggle:SetPoint("RIGHT", self.sessionReset, "LEFT", -4, 0)
+    self.autoLootToggle:SetPoint("RIGHT", self.sessionReset, "LEFT", -8, 0)
     self.autoLootToggle:SetScript("OnClick", function(checkbox)
         local currentlyEnabled = checkbox:GetCheckedState()
         addon.db.global.autoLootReagents = not currentlyEnabled
@@ -2151,14 +2274,14 @@ function MainWindow:Initialize()
     end)
 
     self.sessionEmpty = Theme.CreateText(self.sessionCard, L["EMPTY_SESSION"], "muted")
-    self.sessionEmpty:SetPoint("LEFT", self.sessionCountHit, "RIGHT", 12, 0)
-    self.sessionEmpty:SetPoint("RIGHT", self.autoLootToggle, "LEFT", -10, 0)
+    self.sessionEmpty:SetPoint("LEFT", self.sessionCard, "LEFT", 12, 0)
+    self.sessionEmpty:SetPoint("RIGHT", self.autoLootToggle, "LEFT", -12, 0)
     self.sessionEmpty:SetJustifyH("LEFT")
     self.sessionEmpty:SetWordWrap(false)
 
     self.sessionChips = CreateFrame("Frame", nil, self.sessionCard)
     self.sessionChips:SetPoint("LEFT", self.sessionCountHit, "RIGHT", 12, 0)
-    self.sessionChips:SetPoint("RIGHT", self.autoLootToggle, "LEFT", -10, 0)
+    self.sessionChips:SetPoint("RIGHT", self.autoLootToggle, "LEFT", -12, 0)
     self.sessionChips:SetHeight(SESSION_CHIP_SIZE + 2)
     self.sessionChips:SetClipsChildren(true)
     self.sessionChipPool = {}
@@ -2188,7 +2311,7 @@ function MainWindow:Initialize()
 
     self.queueScroll, self.queueContent = Theme.CreateStyledScrollArea(self.queueScrollCard, 680)
     self.queueScroll:SetPoint("TOPLEFT", self.queueScrollCard, "TOPLEFT", 8, -8)
-    self.queueScroll:SetPoint("BOTTOMRIGHT", self.queueScrollCard, "BOTTOMRIGHT", -22, 10)
+    self.queueScroll:SetPoint("BOTTOMRIGHT", self.queueScrollCard, "BOTTOMRIGHT", -24, 8)
     self.queueScroll:HookScript("OnSizeChanged", function(_, width)
         if width and width > 0 then
             self.queueContent:SetWidth(width)
@@ -2197,7 +2320,7 @@ function MainWindow:Initialize()
 
     self.queueInsertLine = self.queueContent:CreateTexture(nil, "OVERLAY")
     self.queueInsertLine:SetHeight(2)
-    Theme.ApplyGradient(self.queueInsertLine, "HORIZONTAL", Theme.colors.accent, Theme.colors.accentAlt)
+    self.queueInsertLine:SetColorTexture(Theme.UnpackColor(Theme.colors.accent))
     self.queueInsertLine:Hide()
 
     self.queueEmpty = Theme.CreateText(self.queueScrollCard, L["EMPTY_QUEUE"], "muted")
@@ -2213,13 +2336,19 @@ function MainWindow:Initialize()
         MainWindow:CloseBagMenus()
     end)
 
-    self.filtersPanel = Theme.CreateCard(self.filtersOverlay, 320, 500)
+    local filtersScrim = self.filtersOverlay:CreateTexture(nil, "BACKGROUND")
+    filtersScrim:SetAllPoints(self.filtersOverlay)
+    filtersScrim:SetColorTexture(Theme.UnpackColor(Theme.colors.scrim))
+    self.filtersScrim = filtersScrim
+
+    self.filtersPanelNaturalHeight = 480
+    self.filtersPanel = Theme.CreatePopover(self.filtersOverlay, 320, self.filtersPanelNaturalHeight)
     self.filtersPanel:SetPoint("TOPLEFT", self.filtersButton, "BOTTOMLEFT", 0, -8)
     self.filtersPanel:EnableMouse(true)
     self.filtersPanel:Hide()
 
     local qualityHeading = Theme.CreateText(self.filtersPanel, QUALITY, "heading")
-    qualityHeading:SetPoint("TOPLEFT", self.filtersPanel, "TOPLEFT", 16, -14)
+    qualityHeading:SetPoint("TOPLEFT", self.filtersPanel, "TOPLEFT", 16, -16)
 
     local function bindQualityFilter(checkbox, key)
         checkbox:SetScript("OnClick", function(selfBox)
@@ -2246,27 +2375,27 @@ function MainWindow:Initialize()
         end)
     end
 
-    self.filterUncommon = Theme.CreateCheckbox(self.filtersPanel, 288, ITEM_QUALITY2_DESC)
-    self.filterUncommon:SetPoint("TOPLEFT", qualityHeading, "BOTTOMLEFT", 0, -10)
-    self.filterUncommon:SetHeight(26)
+    self.filterUncommon = Theme.CreateCheckbox(self.filtersPanel, FILTER_ROW_WIDTH, ITEM_QUALITY2_DESC)
+    self.filterUncommon:SetPoint("TOPLEFT", qualityHeading, "BOTTOMLEFT", 0, -12)
+    self.filterUncommon:SetHeight(24)
     bindQualityFilter(self.filterUncommon, "uncommon")
 
-    self.filterRare = Theme.CreateCheckbox(self.filtersPanel, 288, ITEM_QUALITY3_DESC)
-    self.filterRare:SetPoint("TOPLEFT", self.filterUncommon, "BOTTOMLEFT", 0, -6)
-    self.filterRare:SetHeight(26)
+    self.filterRare = Theme.CreateCheckbox(self.filtersPanel, FILTER_ROW_WIDTH, ITEM_QUALITY3_DESC)
+    self.filterRare:SetPoint("TOPLEFT", self.filterUncommon, "BOTTOMLEFT", 0, -8)
+    self.filterRare:SetHeight(24)
     bindQualityFilter(self.filterRare, "rare")
 
-    self.filterEpic = Theme.CreateCheckbox(self.filtersPanel, 288, ITEM_QUALITY4_DESC)
-    self.filterEpic:SetPoint("TOPLEFT", self.filterRare, "BOTTOMLEFT", 0, -6)
-    self.filterEpic:SetHeight(26)
+    self.filterEpic = Theme.CreateCheckbox(self.filtersPanel, FILTER_ROW_WIDTH, ITEM_QUALITY4_DESC)
+    self.filterEpic:SetPoint("TOPLEFT", self.filterRare, "BOTTOMLEFT", 0, -8)
+    self.filterEpic:SetHeight(24)
     bindQualityFilter(self.filterEpic, "epic")
 
     local craftedHeading = Theme.CreateText(self.filtersPanel, L["FILTER_CRAFTED"], "heading")
     craftedHeading:SetPoint("TOPLEFT", self.filterEpic, "BOTTOMLEFT", 0, -16)
 
-    self.filterExcludeCrafted = Theme.CreateCheckbox(self.filtersPanel, 288, L["FILTER_EXCLUDE_CRAFTED"])
-    self.filterExcludeCrafted:SetPoint("TOPLEFT", craftedHeading, "BOTTOMLEFT", 0, -10)
-    self.filterExcludeCrafted:SetHeight(26)
+    self.filterExcludeCrafted = Theme.CreateCheckbox(self.filtersPanel, FILTER_ROW_WIDTH, L["FILTER_EXCLUDE_CRAFTED"])
+    self.filterExcludeCrafted:SetPoint("TOPLEFT", craftedHeading, "BOTTOMLEFT", 0, -12)
+    self.filterExcludeCrafted:SetHeight(24)
     self.filterExcludeCrafted:SetScript("OnClick", function(selfBox)
         local filters = addon.db.global.filters
         filters.excludeCrafted = not filters.excludeCrafted
@@ -2277,9 +2406,9 @@ function MainWindow:Initialize()
     local expansionHeading = Theme.CreateText(self.filtersPanel, EXPANSION_FILTER_TEXT, "heading")
     expansionHeading:SetPoint("TOPLEFT", self.filterExcludeCrafted, "BOTTOMLEFT", 0, -16)
 
-    self.filterCurrentExpansion = Theme.CreateCheckbox(self.filtersPanel, 288, L["FILTER_CURRENT_EXPANSION"])
-    self.filterCurrentExpansion:SetPoint("TOPLEFT", expansionHeading, "BOTTOMLEFT", 0, -10)
-    self.filterCurrentExpansion:SetHeight(26)
+    self.filterCurrentExpansion = Theme.CreateCheckbox(self.filtersPanel, FILTER_ROW_WIDTH, L["FILTER_CURRENT_EXPANSION"])
+    self.filterCurrentExpansion:SetPoint("TOPLEFT", expansionHeading, "BOTTOMLEFT", 0, -12)
+    self.filterCurrentExpansion:SetHeight(24)
     self.filterCurrentExpansion:SetScript("OnClick", function(selfBox)
         local filters = addon.db.global.filters
         filters.currentExpansionOnly = not filters.currentExpansionOnly
@@ -2291,7 +2420,7 @@ function MainWindow:Initialize()
     expansionScrollCard:SetPoint("TOPLEFT", self.filterCurrentExpansion, "BOTTOMLEFT", 0, -8)
     expansionScrollCard:SetPoint("BOTTOMRIGHT", self.filtersPanel, "BOTTOMRIGHT", -16, 16)
 
-    local expansionScroll, expansionContent = Theme.CreateStyledScrollArea(expansionScrollCard, 268)
+    local expansionScroll, expansionContent = Theme.CreateStyledScrollArea(expansionScrollCard, FILTER_EXPANSION_ROW_WIDTH)
     expansionScroll:SetPoint("TOPLEFT", expansionScrollCard, "TOPLEFT", 8, -8)
     expansionScroll:SetPoint("BOTTOMRIGHT", expansionScrollCard, "BOTTOMRIGHT", -22, 8)
 
@@ -2303,7 +2432,7 @@ function MainWindow:Initialize()
         local expansionName = Eligibility.GetExpansionName(expansionID)
         if expansionName then
             expansionIndex = expansionIndex + 1
-            local row = Theme.CreateCheckbox(expansionContent, 260, expansionName)
+            local row = Theme.CreateCheckbox(expansionContent, FILTER_EXPANSION_ROW_WIDTH, expansionName)
             row:SetHeight(24)
             row:SetPoint("TOPLEFT", expansionContent, "TOPLEFT", 0, -((expansionIndex - 1) * 28))
             row.expansionID = expansionID
@@ -2323,8 +2452,8 @@ function MainWindow:Initialize()
     expansionContent:SetHeight(math.max(1, expansionIndex * 28))
 
     local function createBagViewRadioPanel(anchor, options, field)
-        local height = 16 + (#options * 30)
-        local panel = Theme.CreateCard(self.filtersOverlay, 188, height)
+        local height = 16 + (#options * 32)
+        local panel = Theme.CreatePopover(self.filtersOverlay, 188, height)
         panel:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -8)
         panel:EnableMouse(true)
         panel:Hide()
@@ -2334,7 +2463,7 @@ function MainWindow:Initialize()
             local optionKey = options[index]
             local radio = Theme.CreateCheckbox(panel, 156, bagMenuOptionLabel(optionKey))
             radio:SetHeight(24)
-            radio:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -((index - 1) * 30 + 12))
+            radio:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -((index - 1) * 32 + 12))
             radio.optionKey = optionKey
             radio:SetScript("OnClick", function()
                 local bagView = bagViewSettings()
@@ -2359,17 +2488,17 @@ function MainWindow:Initialize()
         "groupBy"
     )
 
-    self.blacklistPanel = Theme.CreateCard(self.filtersOverlay, SIDEBAR_WIDTH - 32, 320)
+    self.blacklistPanel = Theme.CreatePopover(self.filtersOverlay, SIDEBAR_WIDTH - 32, 320)
     self.blacklistPanel:SetPoint("BOTTOMLEFT", self.blacklistButton, "TOPLEFT", 0, 8)
     self.blacklistPanel:EnableMouse(true)
     self.blacklistPanel:Hide()
 
     self.blacklistHeading = Theme.CreateText(self.blacklistPanel, L["BUTTON_BLACKLIST"], "heading")
-    self.blacklistHeading:SetPoint("TOPLEFT", self.blacklistPanel, "TOPLEFT", 16, -14)
+    self.blacklistHeading:SetPoint("TOPLEFT", self.blacklistPanel, "TOPLEFT", 16, -16)
 
     self.blacklistScroll, self.blacklistListContent = Theme.CreateStyledScrollArea(self.blacklistPanel, SIDEBAR_WIDTH - 70)
-    self.blacklistScroll:SetPoint("TOPLEFT", self.blacklistPanel, "TOPLEFT", 8, -42)
-    self.blacklistScroll:SetPoint("BOTTOMRIGHT", self.blacklistPanel, "BOTTOMRIGHT", -22, 10)
+    self.blacklistScroll:SetPoint("TOPLEFT", self.blacklistPanel, "TOPLEFT", 8, -44)
+    self.blacklistScroll:SetPoint("BOTTOMRIGHT", self.blacklistPanel, "BOTTOMRIGHT", -22, 12)
     self.blacklistScroll:EnableMouse(true)
     self.blacklistScroll:HookScript("OnSizeChanged", function(_, width)
         if width and width > 0 then
@@ -2385,7 +2514,7 @@ function MainWindow:Initialize()
 
     local overflowStride = SESSION_CHIP_SIZE + 2 + SESSION_CHIP_GAP
     local overflowInner = SESSION_OVERFLOW_COLS * overflowStride - SESSION_CHIP_GAP
-    self.sessionOverflowPanel = Theme.CreateCard(self.filtersOverlay, overflowInner + 38, 96)
+    self.sessionOverflowPanel = Theme.CreatePopover(self.filtersOverlay, overflowInner + 38, 96)
     self.sessionOverflowPanel:EnableMouse(true)
     self.sessionOverflowPanel:Hide()
 

@@ -243,11 +243,13 @@ function SecureDisenchant.UpdateHotkey()
     if text == "" then
         button.HotKey:SetText("")
         button.HotKey:Hide()
-        return
+    else
+        button.HotKey:SetText(text)
+        button.HotKey:Show()
     end
-
-    button.HotKey:SetText(text)
-    button.HotKey:Show()
+    if button.LayoutContent then
+        button.LayoutContent()
+    end
 end
 
 local function hideProgressFill(button)
@@ -279,32 +281,48 @@ local function setProgressFill(button, ratio, isCast)
     button.cooldownFill:Show()
 end
 
+local function stopProgressWatcher()
+    local button = getButton()
+    if button and button.progressWatcher then
+        button.progressWatcher:Hide()
+    end
+end
+
+local function startProgressWatcher()
+    local button = getButton()
+    if button and button.progressWatcher then
+        button.progressWatcher:Show()
+    end
+end
+
 function SecureDisenchant.UpdateCooldown()
     local button = getButton()
     if not button or not button.cooldownFill then
-        return
+        return false
     end
 
     local cooldownInfo = C_Spell.GetSpellCooldown(DISENCHANT_SPELL_ID)
     if not cooldownInfo or not cooldownInfo.isActive or cooldownInfo.duration <= 0 then
         SecureDisenchant.allowGcdFill = false
         button.cooldownFill:Hide()
-        return
+        return false
     end
 
     local remaining = (cooldownInfo.startTime + cooldownInfo.duration) - GetTime()
     if remaining <= 0 then
         SecureDisenchant.allowGcdFill = false
         button.cooldownFill:Hide()
-        return
+        return false
     end
 
     setProgressFill(button, math.max(0, math.min(1, remaining / cooldownInfo.duration)), false)
+    return true
 end
 
 function SecureDisenchant.UpdateProgress()
     local button = getButton()
     if not button or not button.cooldownFill then
+        stopProgressWatcher()
         return
     end
 
@@ -330,9 +348,12 @@ function SecureDisenchant.UpdateProgress()
     end
 
     if SecureDisenchant.allowGcdFill then
-        SecureDisenchant.UpdateCooldown()
+        if not SecureDisenchant.UpdateCooldown() then
+            stopProgressWatcher()
+        end
     else
         button.cooldownFill:Hide()
+        stopProgressWatcher()
     end
 end
 
@@ -373,6 +394,10 @@ function SecureDisenchant.EnsureButton(parent)
     button.Label:ClearAllPoints()
     button.Label:SetPoint("LEFT", button.Icon, "RIGHT", 10, 0)
     button.Label:SetJustifyH("LEFT")
+    button.Label:SetWordWrap(false)
+    if button.Label.SetMaxLines then
+        button.Label:SetMaxLines(1)
+    end
 
     -- Sibling of Content so the centered icon+label layout does not shift.
     button.HotKey = Theme.CreateText(button, "", "label")
@@ -382,11 +407,24 @@ function SecureDisenchant.EnsureButton(parent)
     button.HotKey:Hide()
 
     local function layoutContent()
+        local buttonWidth = button:GetWidth() or 1
+        local hotkeyWidth = 0
+        if button.HotKey:IsShown() and button.HotKey.GetStringWidth then
+            hotkeyWidth = (button.HotKey:GetStringWidth() or 0) + 16
+        end
+        -- Reserve symmetric margin so centered Content never overlaps HotKey.
+        local maxContent = math.max(80, buttonWidth - (hotkeyWidth * 2) - 24)
+        button.Label:SetWidth(0)
         local textWidth = 0
         if button.Label.GetStringWidth then
             textWidth = button.Label:GetStringWidth() or 0
         end
-        content:SetWidth(28 + 10 + textWidth)
+        local labelMax = math.max(40, maxContent - 28 - 10)
+        if textWidth > labelMax then
+            button.Label:SetWidth(labelMax)
+            textWidth = labelMax
+        end
+        content:SetWidth(math.min(maxContent, 28 + 10 + textWidth))
         content:ClearAllPoints()
         content:SetPoint("CENTER", button, "CENTER", 0, button.contentPressOffset or 0)
     end
@@ -409,6 +447,9 @@ function SecureDisenchant.EnsureButton(parent)
         self.contentPressOffset = 0
         layoutContent()
     end)
+    button:HookScript("OnSizeChanged", function()
+        layoutContent()
+    end)
 
     layoutContent()
 
@@ -421,8 +462,20 @@ function SecureDisenchant.EnsureButton(parent)
     button.cooldownFill:SetWidth(1)
     button.cooldownFill:Hide()
 
-    button:SetScript("OnUpdate", function()
+    -- Event-gated watcher: only runs while casting or showing GCD fill.
+    local progressWatcher = CreateFrame("Frame", nil, button)
+    progressWatcher:Hide()
+    progressWatcher:SetScript("OnUpdate", function()
         SecureDisenchant.UpdateProgress()
+    end)
+    button.progressWatcher = progressWatcher
+
+    button:HookScript("OnShow", function()
+        SecureDisenchant.UpdateProgress()
+    end)
+    button:HookScript("OnHide", function()
+        stopProgressWatcher()
+        setHoldHover(false)
     end)
 
     SecureDisenchant.button = button
@@ -437,6 +490,7 @@ function SecureDisenchant.OnCastStart(spellID)
     SecureDisenchant.allowGcdFill = false
     hideProgressFill(getButton())
     setHoldHover(true)
+    startProgressWatcher()
     local window = addon.MainWindow
     if window and window.frame and window.frame:IsShown() then
         window:RefreshQueueCount()
@@ -450,6 +504,9 @@ function SecureDisenchant.OnCastStop(spellID, interrupted)
     if interrupted then
         SecureDisenchant.allowGcdFill = false
         hideProgressFill(getButton())
+        stopProgressWatcher()
+    elseif not SecureDisenchant.allowGcdFill then
+        stopProgressWatcher()
     end
     setHoldHover(false)
     local window = addon.MainWindow
@@ -465,6 +522,7 @@ function SecureDisenchant.OnCastSucceeded(spellID)
 
     -- GCD fill only after a successful DE; interrupts must not show it.
     SecureDisenchant.allowGcdFill = true
+    startProgressWatcher()
     SecureDisenchant.pendingLoot = true
     SecureDisenchant.pendingLootUntil = GetTime() + LOOT_PENDING_SECONDS
     SecureDisenchant.lootTaken = false
